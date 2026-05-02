@@ -78,70 +78,120 @@ function processPost(slug) {
 function buildSearchIndex() {
   console.log('Building search index...')
   
-  const cache = loadCache()
-  const existingIndex = loadExistingIndex()
-  
-  const currentSlugs = new Set()
-  const posts = fs.readdirSync(postsDirectory)
-  
-  posts.forEach((file) => {
-    if (!file.endsWith('.md')) return
-    
-    const realSlug = file.replace(/\.md$/, '')
-    const fullPath = path.join(postsDirectory, file)
-    const modifiedTime = getFileModifiedTime(fullPath)
-    
-    currentSlugs.add(realSlug)
-    
-    const cachedTime = cache[realSlug]
-    const existsInIndex = existingIndex.some(function(p) { return p.slug === realSlug })
-    
-    if (cachedTime === modifiedTime && existsInIndex) {
-      console.log('  Skipping unchanged: ' + realSlug)
+  try {
+    if (!fs.existsSync(postsDirectory)) {
+      console.log('  Warning: Posts directory not found: ' + postsDirectory)
+      console.log('  Creating empty search index.')
+      
+      if (!fs.existsSync(publicDirectory)) {
+        fs.mkdirSync(publicDirectory, { recursive: true })
+      }
+      
+      fs.writeFileSync(searchIndexPath, JSON.stringify([], null, 2))
+      console.log('Search index built: 0 posts (directory not found)')
       return
     }
     
-    if (cachedTime === modifiedTime && !existsInIndex) {
-      console.log('  Re-processing (cache exists but missing from index): ' + realSlug)
-    } else {
-      console.log('  Processing: ' + realSlug)
-    }
+    const cache = loadCache()
+    const existingIndex = loadExistingIndex()
     
-    const postData = processPost(file)
+    const currentSlugs = new Set()
+    let posts
     
-    if (postData) {
-      const existingIndexPos = existingIndex.findIndex(function(p) { return p.slug === realSlug })
-      if (existingIndexPos !== -1) {
-        existingIndex[existingIndexPos] = postData
-      } else {
-        existingIndex.push(postData)
+    try {
+      posts = fs.readdirSync(postsDirectory)
+    } catch (error) {
+      console.error('  Error reading posts directory:', error.message)
+      console.log('  Creating empty search index.')
+      
+      if (!fs.existsSync(publicDirectory)) {
+        fs.mkdirSync(publicDirectory, { recursive: true })
       }
-      cache[realSlug] = modifiedTime
+      
+      fs.writeFileSync(searchIndexPath, JSON.stringify([], null, 2))
+      console.log('Search index built: 0 posts (read error)')
+      return
     }
-  })
-  
-  const filteredIndex = existingIndex.filter(function(post) { return currentSlugs.has(post.slug) })
-  
-  const removedCount = existingIndex.length - filteredIndex.length
-  if (removedCount > 0) {
-    console.log('  Removed ' + removedCount + ' deleted posts from index')
+    
+    let processedCount = 0
+    let failedCount = 0
+    
+    posts.forEach((file) => {
+      if (!file.endsWith('.md')) return
+      
+      const realSlug = file.replace(/\.md$/, '')
+      const fullPath = path.join(postsDirectory, file)
+      const modifiedTime = getFileModifiedTime(fullPath)
+      
+      currentSlugs.add(realSlug)
+      
+      const cachedTime = cache[realSlug]
+      const existsInIndex = existingIndex.some(function(p) { return p.slug === realSlug })
+      
+      if (cachedTime === modifiedTime && existsInIndex) {
+        console.log('  Skipping unchanged: ' + realSlug)
+        processedCount++
+        return
+      }
+      
+      if (cachedTime === modifiedTime && !existsInIndex) {
+        console.log('  Re-processing (cache exists but missing from index): ' + realSlug)
+      } else {
+        console.log('  Processing: ' + realSlug)
+      }
+      
+      const postData = processPost(file)
+      
+      if (postData) {
+        const existingIndexPos = existingIndex.findIndex(function(p) { return p.slug === realSlug })
+        if (existingIndexPos !== -1) {
+          existingIndex[existingIndexPos] = postData
+        } else {
+          existingIndex.push(postData)
+        }
+        cache[realSlug] = modifiedTime
+        processedCount++
+      } else {
+        failedCount++
+        console.log('  Skipping failed post: ' + realSlug)
+      }
+    })
+    
+    const filteredIndex = existingIndex.filter(function(post) { return currentSlugs.has(post.slug) })
+    
+    const removedCount = existingIndex.length - filteredIndex.length
+    if (removedCount > 0) {
+      console.log('  Removed ' + removedCount + ' deleted posts from index')
+    }
+    
+    const cacheSlugsToRemove = Object.keys(cache).filter(function(slug) { return !currentSlugs.has(slug) })
+    cacheSlugsToRemove.forEach(function(slug) {
+      delete cache[slug]
+    })
+    
+    filteredIndex.sort(function(a, b) { return new Date(b.date) - new Date(a.date) })
+    
+    try {
+      if (!fs.existsSync(publicDirectory)) {
+        fs.mkdirSync(publicDirectory, { recursive: true })
+      }
+      
+      fs.writeFileSync(searchIndexPath, JSON.stringify(filteredIndex, null, 2))
+      saveCache(cache)
+    } catch (error) {
+      console.error('  Error writing search index:', error.message)
+      throw error
+    }
+    
+    if (failedCount > 0) {
+      console.log('Search index built: ' + filteredIndex.length + ' posts (' + failedCount + ' failed)')
+    } else {
+      console.log('Search index built: ' + filteredIndex.length + ' posts')
+    }
+  } catch (error) {
+    console.error('Error building search index:', error.message)
+    process.exit(1)
   }
-  
-  const cacheSlugsToRemove = Object.keys(cache).filter(function(slug) { return !currentSlugs.has(slug) })
-  cacheSlugsToRemove.forEach(function(slug) {
-    delete cache[slug]
-  })
-  
-  filteredIndex.sort(function(a, b) { return new Date(b.date) - new Date(a.date) })
-  
-  if (!fs.existsSync(publicDirectory)) {
-    fs.mkdirSync(publicDirectory, { recursive: true })
-  }
-  
-  fs.writeFileSync(searchIndexPath, JSON.stringify(filteredIndex, null, 2))
-  saveCache(cache)
-  
-  console.log('Search index built: ' + filteredIndex.length + ' posts')
 }
 
 module.exports = buildSearchIndex
